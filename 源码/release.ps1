@@ -46,7 +46,8 @@ try {
     if ($LASTEXITCODE -ne 0 -or (git rev-list -1 $tag) -ne $head) {throw 'Private source tag conflict.'}
     git push origin "refs/tags/$tag"
     if ($LASTEXITCODE -ne 0) {throw 'Private tag push failed.'}
-    $body = @{tag_name=$tag;name="WLRobot $tag";body=$Notes;draft=$true;prerelease=$false} | ConvertTo-Json -Compress
+    $description = $Notes.Trim()+[Environment]::NewLine+[Environment]::NewLine+"SHA256: $sha ($($app.Length) bytes)"
+    $body = @{tag_name=$tag;name="WLRobot $tag";body=$description;draft=$true;prerelease=$false} | ConvertTo-Json -Compress
     $draft = Invoke-RestMethod "$public/releases" -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 30 -MaximumRedirection 0
     if (!$draft.draft -or !$draft.id) {throw 'Expected a GitHub release draft.'}
     $upload = "https://uploads.github.com/repos/$owner/WLRobot-releases/releases/$($draft.id)/assets?name=WLRobot.exe"
@@ -56,7 +57,7 @@ try {
     if (!$check.draft -or $check.assets.Count -ne 1 -or $check.assets[0].id -ne $asset.id) {throw 'Unexpected draft contents.'}
     $release = Invoke-RestMethod "$public/releases/$($draft.id)" -Method Patch -Headers $headers -ContentType 'application/json' -Body '{"draft":false,"make_latest":"true"}' -TimeoutSec 30 -MaximumRedirection 0
     $release.html_url
-    $asset.browser_download_url
+    $release.assets[0].browser_download_url
     $sha
 } finally {
     $login = $entry = $headers = $null

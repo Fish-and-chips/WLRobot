@@ -12,6 +12,11 @@ partial class PanelApp {
         var meta="{\"tag_name\":\"v9.10.0\",\"assets\":[{\"name\":\"WLRobot.exe\",\"size\":3,\"digest\":\"sha256:"+Updates.Digest(sample)+"\"}]}";
         var release=Updates.Parse(meta);
         Updates.Verify(release,sample);
+        string feed="<feed xmlns='http://www.w3.org/2005/Atom'><entry><link rel='alternate' href='https://github.com/"+Updates.Repo+"/releases/tag/v9.10.0'/><content>&lt;p&gt;说明&lt;/p&gt;&lt;p&gt;SHA256: "+Updates.Digest(sample)+" (3 bytes)&lt;/p&gt;</content></entry></feed>";
+        var alternate=Updates.FromFeed(feed);
+        Updates.Verify(alternate,sample);
+        if(alternate.body!="说明")throw new Exception("unexpected feed notes");
+        try{Updates.FromFeed(feed.Replace(Updates.Repo,"unknown/repo"));throw new Exception("foreign release");}catch(System.IO.InvalidDataException){}
         try{Updates.Verify(release,new byte[]{1,2,4});throw new Exception("bad digest accepted");}catch(System.IO.InvalidDataException){}
         try{Updates.Parse(meta.Replace("sha256:",""));throw new Exception("missing digest accepted");}catch(System.IO.InvalidDataException){}
         try{Updates.Parse(meta.Replace("v9.10.0","v9.10.0/other"));throw new Exception("bad tag accepted");}catch(System.IO.InvalidDataException){}

@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Xml;
 
 internal static class Updates {
     public const string Repo="Fish-and-chips/WLRobot-releases";
@@ -37,7 +38,7 @@ internal static class Updates {
         var uri=new Uri(url);
         for(int redirects=0;redirects<5;redirects++){
             if(uri.Scheme!="https" || !uri.IsDefaultPort || uri.UserInfo!="" ||
-              !(asset?new[]{"github.com","release-assets.githubusercontent.com","objects.githubusercontent.com"}.Contains(uri.Host):uri.Host=="api.github.com"))
+              !(asset?new[]{"github.com","release-assets.githubusercontent.com","objects.githubusercontent.com"}.Contains(uri.Host):uri.Host=="api.github.com" || uri.Host=="github.com"))
                 throw new InvalidDataException("下载来源未通过校验。");
             var request=(HttpWebRequest)WebRequest.Create(uri);
             request.AllowAutoRedirect=false;request.UserAgent="WLRobot/"+Current;
@@ -71,6 +72,7 @@ internal static class Updates {
            !Version.TryParse(release.tag_name.Substring(1),out version))
             throw new InvalidDataException("未找到可用的正式版本。");
         release.Version=version;
+        release.body=Regex.Replace(release.body??"",Metadata,"").Trim();
         if(version<=Current)return release;
         var exe=(release.assets??new Asset[0]).SingleOrDefault(a=>a.name=="WLRobot.exe");
         if(exe==null || exe.size<=0 || exe.size>32*1024*1024)
@@ -81,8 +83,35 @@ internal static class Updates {
         release.Hash=digest.Substring(7);release.Size=exe.size;
         return release;
     }
+    const string Metadata=@"(?m)^SHA256: ([a-fA-F0-9]{64}) \(([0-9]{1,9}) bytes\)[ \t\r]*$";
+    internal static Release FromFeed(string xml){
+        var doc=new XmlDocument{XmlResolver=null};
+        var opts=new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=1048576};
+        using(var reader=XmlReader.Create(new StringReader(xml),opts))doc.Load(reader);
+        var ns=new XmlNamespaceManager(doc.NameTable);
+        ns.AddNamespace("a","http://www.w3.org/2005/Atom");
+        const string prefix="https://github.com/"+Repo+"/releases/tag/";
+        foreach(XmlNode entry in doc.SelectNodes("/a:feed/a:entry",ns)){
+            var link=entry.SelectSingleNode("a:link[@rel='alternate']/@href",ns);
+            var content=entry.SelectSingleNode("a:content",ns);
+            if(link==null || content==null || !link.Value.StartsWith(prefix,StringComparison.Ordinal))continue;
+            var tag=link.Value.Substring(prefix.Length);
+            if(!Regex.IsMatch(tag,@"\Av\d{1,5}\.\d{1,5}\.\d{1,5}\z"))continue;
+            var body=WebUtility.HtmlDecode(Regex.Replace(content.InnerText,"<[^>]*>","\n")).Trim();
+            var matches=Regex.Matches(body,Metadata);
+            if(matches.Count!=1)throw new InvalidDataException("正式版发布说明缺少有效校验值。");
+            var match=matches[0];
+            var asset=new Asset{name="WLRobot.exe",size=long.Parse(match.Groups[2].Value),digest="sha256:"+match.Groups[1].Value};
+            return Parse(new JavaScriptSerializer().Serialize(new {tag_name=tag,body=body,assets=new[]{asset}}));
+        }
+        throw new InvalidDataException("未找到正式发布记录。");
+    }
     internal static Release Check(){
-        return Parse(Encoding.UTF8.GetString(Get("https://api.github.com/repos/"+Repo+"/releases/latest",1048576,false)));
+        try{return Parse(Encoding.UTF8.GetString(Get("https://api.github.com/repos/"+Repo+"/releases/latest",1048576,false)));}
+        catch(WebException ex){
+            if(ex.Response!=null)ex.Response.Dispose();
+            return FromFeed(Encoding.UTF8.GetString(Get("https://github.com/"+Repo+"/releases.atom",1048576,false)));
+        }
     }
     internal static string Digest(byte[] bytes){
         using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();
