@@ -1,0 +1,14 @@
+# Keep local binaries, hardware reports and settings out of source control.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/使用说明.md
+!/源码/
+/源码/*
+!/源码/*.cs
+!/源码/*.py
+!/源码/*.xaml
+!/源码/*.ps1
+!/源码/Robot.ico
+!/源码/preview.png
