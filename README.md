@@ -14,7 +14,7 @@ Windows 桌面工具，通过 SSH 只读检查宇树 G1 和西湖 O1。分别显
 
 ## 开发与发布
 
-源码只推送至私有仓库 Fish-and-chips/WLRobot。公开仓库 Fish-and-chips/WLRobot-releases 的发布附件只有 WLRobot.exe。下载用户无需 GitHub 账号。不要在程序资源、发布说明或图片中写入现场凭据和设备标识。
+桌面版[源码](https://github.com/Fish-and-chips/WLRobot)和[安装包下载页](https://github.com/Fish-and-chips/WLRobot-releases/releases/latest)均可免登录访问。程序从 WLRobot-releases 获取更新，发布附件为 WLRobot.exe。请勿将现场凭据、配置或设备标识提交到公开仓库。
 
 在 Windows 上用 PowerShell 7 运行。开发测试另需 Python 和 Paramiko。
 
@@ -23,10 +23,10 @@ Windows 桌面工具，通过 SSH 只读检查宇树 G1 和西湖 O1。分别显
 ./源码/test.ps1
 ```
 
-发布新版本时，先调整 `源码/Version.cs` 中的两个版本号，末位保留 0，构建并测试。将本次改动提交并推送到私有仓库 main 分支。关闭本机正在运行的 WLRobot 后，从项目根目录调用发布脚本，例如
+发布新版本时，先调整 `源码/Version.cs` 中的两个版本号，末位保留 0，构建并测试。将本次改动提交并推送到源码仓库 main 分支。关闭本机正在运行的 WLRobot 后，从项目根目录调用发布脚本，例如
 
 ```powershell
 ./源码/release.ps1 -Notes '改进摄像头插口识别。'
 ```
 
-脚本使用 Git Credential Manager 中已登录的 GitHub 账号。它检查私有仓库提交、编译应用、创建私有版本标签，在公开下载仓库先建草稿，上传唯一的 EXE，核对 GitHub 返回的 SHA-256，最后发布正式版本。源码提交不会自动公开发布。若上传中断，请检查下载仓库的草稿和私有标签，勿覆盖已有正式版本。
+脚本使用 Git Credential Manager 中已登录的 GitHub 账号。它检查源码仓库提交、编译应用、创建版本标签，在下载仓库先建草稿，上传唯一的 EXE，核对 GitHub 返回的 SHA-256，最后发布正式版本。推送源码不会自动发布 EXE。若上传中断，请检查下载仓库的草稿和源码仓库的标签，勿覆盖已有正式版本。

@@ -21,13 +21,13 @@ try {
     function Get-ReleaseMetadata([string]$Url) {
         Invoke-RestMethod $Url -Headers $headers -TimeoutSec 25 -MaximumRedirection 0
     }
-    $privateRepo = Get-ReleaseMetadata $source
+    $sourceRepo = Get-ReleaseMetadata $source
     $downloadRepo = Get-ReleaseMetadata $public
-    if ($privateRepo.private -ne $true -or $downloadRepo.private -ne $false -or
-        $privateRepo.full_name -ne "$owner/WLRobot" -or $downloadRepo.full_name -ne "$owner/WLRobot-releases") {
+    if ($sourceRepo.private -ne $false -or $downloadRepo.private -ne $false -or
+        $sourceRepo.full_name -ne "$owner/WLRobot" -or $downloadRepo.full_name -ne "$owner/WLRobot-releases") {
         throw 'Repository identity or visibility mismatch.'
     }
-    if ((Get-ReleaseMetadata "$source/commits/main").sha -ne $head) {throw 'Push this commit to private main first.'}
+    if ((Get-ReleaseMetadata "$source/commits/main").sha -ne $head) {throw 'Push this commit to the source repository main branch first.'}
     Push-Location
     try { & "$PSScriptRoot/build.ps1" } finally { Pop-Location }
     $app = Get-Item -LiteralPath './WLRobot.exe'
@@ -43,9 +43,9 @@ try {
     $sha = (Get-FileHash -LiteralPath $app.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     $tagCommit = git tag --list $tag
     if (!$tagCommit) {git tag $tag $head}
-    if ($LASTEXITCODE -ne 0 -or (git rev-list -1 $tag) -ne $head) {throw 'Private source tag conflict.'}
+    if ($LASTEXITCODE -ne 0 -or (git rev-list -1 $tag) -ne $head) {throw 'Source tag conflict.'}
     git push origin "refs/tags/$tag"
-    if ($LASTEXITCODE -ne 0) {throw 'Private tag push failed.'}
+    if ($LASTEXITCODE -ne 0) {throw 'Source tag push failed.'}
     $description = $Notes.Trim()+[Environment]::NewLine+[Environment]::NewLine+"SHA256: $sha ($($app.Length) bytes)"
     $body = @{tag_name=$tag;name="WLRobot $tag";body=$description;draft=$true;prerelease=$false} | ConvertTo-Json -Compress
     $draft = Invoke-RestMethod "$public/releases" -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 30 -MaximumRedirection 0
