@@ -170,7 +170,39 @@ def timestamp(line):
     return None
 
 
-def hands():
+HAND_SIDES = [('left', 'leftHand', '左灵巧手'), ('right', 'rightHand', '右灵巧手')]
+HAND_STATE = struct.Struct('<H2x6H6h6h6B2x')  # sequence, position, speed, effort, status
+
+
+def live_hand(key, label, samples):
+    # Only raw BrainCoHandState frames. The teleop bridge can echo commands
+    # as MotorStates even with no hardware feedback.
+    if isinstance(samples, str) or not samples:
+        row(key, label, 'unknown', samples or '未收到该侧驱动的实时反馈')
+        return
+    if len(samples) < 3 or any(len(data) != HAND_STATE.size for data in samples):
+        row(key, label, 'unknown', '实时帧不足或格式不符')
+        return
+    frames = [HAND_STATE.unpack(data) for data in samples]
+    seq = [f[0] for f in frames]
+    # Allow normal sequence rollover and skipped samples. No motion is required.
+    if not all(0 < (b-a) % 65536 < 32768 for a, b in zip(seq, seq[1:])):
+        row(key, label, 'unknown', '实时反馈序号停滞或乱序')
+        return
+    if any(max(f[1:7]) > 1000 or not any(f[1:19]) for f in frames):
+        row(key, label, 'unknown', '电机反馈为空或位置超出范围')
+        return
+    row(key, label, 'ok', '实时反馈  ·  6 路电机  ·  %d 帧' % len(frames))
+    field(label+'实时数据', '帧序号 %d → %d  ·  电机状态码 %s' %
+          (seq[0], seq[-1], ' / '.join(map(str, frames[-1][19:25]))))
+
+
+def hands(snapshot=None):
+    if snapshot and any(snapshot.get(key) is not None for _, key, _ in HAND_SIDES):
+        # Never replace a missing side with an old successful log record.
+        for _, key, label in HAND_SIDES:
+            live_hand(key, label, snapshot.get(key))
+        return
     # Do not open serial ports. A USB bridge alone is not proof of a hand.
     lines=log_tail(HOME/'dexterous_hand/log/hand.log')
     now=datetime.datetime.now()
@@ -197,7 +229,7 @@ def hands():
             events[side]=('warn',timestamp(line))
     uptime=read('/proc/uptime').split()
     window=min(65,float(uptime[0])+1) if uptime else 65
-    for side,key,label in [('left','leftHand','左灵巧手'),('right','rightHand','右灵巧手')]:
+    for side,key,label in HAND_SIDES:
         port=ports.get(side)
         state,when=events.get(side,('unknown',None))
         prefix=(port or 'BrainCo')+'  ·  '
@@ -212,7 +244,7 @@ def hands():
         elif port and not (DEV/port).exists():
             state,msg='warn','串口已消失，请复查'
         else:
-            msg='状态上报  '+when.strftime('%H:%M:%S')
+            msg='驱动日志  '+when.strftime('%H:%M:%S')
         row(key,label,state,(prefix if port or when else '')+msg)
         if when:
             field(label+'最近记录',prefix+str(when))
@@ -336,7 +368,7 @@ G1_GROUPS = [('la', '左臂', 15, _G1_ARM), ('ra', '右臂', 22, _G1_ARM),
 
 
 def dds_samples():
-    """Read only the two fixed-size, little-endian G1 state topics. No DDS writers."""
+    """Read only fixed-size, little-endian G1 state topics. No DDS writers."""
     import ctypes as c
     import time
     from collections import deque
@@ -377,29 +409,46 @@ def dds_samples():
     publishers = api('get_matched_publications', I, P, c.c_size_t)
     delete = api('delete', I)
     participant = checked(api('create_participant', U, P, P)(0, None, None))
-    streams = {}
+    streams, result = {}, {}
+    topics = [('bmsstate', 'rt/lf/bmsstate', 'unitree_hg::msg::dds_::BmsState_', 164),
+              ('lowstate', 'rt/lf/lowstate', 'unitree_hg::msg::dds_::LowState_', 2088)]
+    for side, key, _ in HAND_SIDES:
+        topics.append((key, 'rt/brainco_'+side+'_handstate',
+                       'agile::msg::dds_::BrainCoHandState_', HAND_STATE.size))
     try:
-        for name, kind, size in [('bmsstate', 'BmsState', 164), ('lowstate', 'LowState', 2088)]:
+        for name, path, kind, size in topics:
             # DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_1BY, then DDS_OP_RTS.
             # Keep the serialized field offsets, not the padded C++ object layout.
             ops = (U*4)(0x01080100, 0, size, 0)
-            desc = Descriptor(size, 4, 16, 0, ('unitree_hg::msg::dds_::'+kind+'_').encode(),
-                              None, 2, ops, b'')
-            obj = checked(topic(participant, c.byref(desc), ('rt/lf/'+name).encode(), None, None))
-            handle = checked(reader(participant, obj, None, None))
+            desc = Descriptor(size, 4, 16, 0, kind.encode(), None, 2, ops, b'')
+            obj = topic(participant, c.byref(desc), path.encode(), None, None)
+            handle = reader(participant, obj, None, None) if obj >= 0 else obj
+            if handle < 0:
+                result[name] = '无法订阅状态话题'
+                continue
             buf = c.create_string_buffer(size)
             streams[name] = (handle, desc, buf, P(c.addressof(buf)), deque(maxlen=6))
         info = SampleInfo()
         deadline = time.monotonic()+2.0
         while time.monotonic() < deadline:
-            for handle, desc, buf, ptr, samples in streams.values():
-                if checked(take(handle, c.byref(ptr), c.byref(info), 1, 1)) and info.valid:
+            for name, (handle, desc, buf, ptr, samples) in streams.items():
+                if name in result:
+                    continue
+                received = take(handle, c.byref(ptr), c.byref(info), 1, 1)
+                if received < 0:
+                    result[name] = 'DDS 状态读取失败'
+                elif received and info.valid:
                     samples.append((time.monotonic(), info.publication, buf.raw))
             time.sleep(.02)
-        result = {}
         for name, (handle, desc, buf, ptr, samples) in streams.items():
-            count = checked(publishers(handle, None, 0))
-            if count > 1 or len({pub for _, pub, _ in samples}) > 1:
+            if name in result:
+                continue
+            count = publishers(handle, None, 0)
+            if count < 0:
+                result[name] = '无法核对发布源'
+            elif count == 0 and not samples and name.endswith('Hand'):
+                result[name] = None  # Legacy drivers may only have hand.log.
+            elif count > 1 or len({pub for _, pub, _ in samples}) > 1:
                 result[name] = '存在多个发布源，无法确定机器人'
             elif not count or len(samples) < 2 or time.monotonic()-samples[-1][0] > .6:
                 result[name] = '未收到连续的实时数据'
@@ -534,9 +583,9 @@ def g1_joints(samples):
         row(key, label+'关节', state, '  ·  '.join(detail))
 
 
-def power_and_joint_checks(profile):
+def device_checks(profile):
     if profile != 'G1':
-        return battery, lambda: joints(profile)
+        return battery, lambda: joints(profile), hands
     try:
         snapshot = g1_snapshot()
     except Exception as exc:
@@ -547,13 +596,14 @@ def power_and_joint_checks(profile):
         data = snapshot[topic]
         field('G1 '+('电池' if topic=='bmsstate' else '关节')+'来源',
               '/lf/'+topic+'  ·  '+(data if isinstance(data, str) else '已收到实时数据'))
-    return lambda: g1_battery(snapshot['bmsstate']), lambda: g1_joints(snapshot['lowstate'])
+    return (lambda: g1_battery(snapshot['bmsstate']), lambda: g1_joints(snapshot['lowstate']),
+            lambda: hands(snapshot))
 
 
 def main():
     profile=robot_model(sys.argv[1] if len(sys.argv)>1 else 'auto')
-    check_battery, check_joints = power_and_joint_checks(profile)
-    for check, name in [(lambda:host(profile),'主控'),(network,'网络地址'),(cameras,'相机'),(hands,'灵巧手'),
+    check_battery, check_joints, check_hands = device_checks(profile)
+    for check, name in [(lambda:host(profile),'主控'),(network,'网络地址'),(cameras,'相机'),(check_hands,'灵巧手'),
                         (mocap,'动捕数据'),(heartbeat,'模型心跳'),(check_battery,'电池'),(buses,'接口'),(check_joints,'关节')]:
         try:
             check()

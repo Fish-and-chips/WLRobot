@@ -35,9 +35,10 @@ def test_g1():
     struct.pack_into('<H', bms, 126, 13)
     first, second = lowstate(100), lowstate(150)
     with patch.object(probe, 'g1_snapshot', return_value=dict(bmsstate=[bms, bms], lowstate=[first, second])) as sample:
-        assert probe.power_and_joint_checks('O1')[0] is probe.battery
+        assert probe.device_checks('O1')[0] is probe.battery
+        assert probe.device_checks('O1')[2] is probe.hands
         sample.assert_not_called()
-        for check in probe.power_and_joint_checks('G1'):
+        for check in probe.device_checks('G1')[:2]:
             check()
         sample.assert_called_once()
     assert len(probe.rows)==6 and all(i['state']=='ok' for i in probe.rows)
@@ -53,11 +54,11 @@ def test_g1():
     probe.g1_battery([bytes(164)])
     assert states()['battery']=='unknown'
     with patch.object(probe, 'g1_snapshot', return_value=dict(bmsstate=[bms,bms], lowstate='未收到连续的实时数据')):
-        for check in probe.power_and_joint_checks('G1'):
+        for check in probe.device_checks('G1')[:2]:
             check()
     assert states()['battery']=='ok' and states()['waist']=='unknown'
     with patch.object(probe, 'g1_snapshot', side_effect=OSError()):
-        for check in probe.power_and_joint_checks('G1'):
+        for check in probe.device_checks('G1')[:2]:
             check()
     assert all(i['state']=='unknown' for i in probe.rows[-6:])
     probe.rows.clear()
@@ -177,6 +178,25 @@ with tempfile.TemporaryDirectory() as work:
     file(hands_log,scan+stamp+left+stamp+right)
     probe.hands()
     assert states()['leftHand']==states()['rightHand']=='ok'
+    def hand_frame(seq):
+        return struct.pack('<H2x6H6h6h6B2x', seq, 400, 399, 50, 50, 50, 50, *([0]*18))
+    # Position and effort can remain constant without losing communication.
+    live = [hand_frame(i) for i in (65534, 65535, 0, 2, 3, 4)]
+    with patch.object(probe, 'g1_snapshot', return_value=dict(
+            bmsstate='无数据', lowstate='无数据', leftHand=live, rightHand=live)) as sample:
+        probe.device_checks('G1')[2]()
+        sample.assert_called_once()
+    assert all(r['state']=='ok' and '实时反馈' in r['detail'] for r in probe.rows[-2:])
+    assert '65534 → 4' in probe.info[-1]['detail']
+    for missing in (None, '存在多个发布源', live[:1], live[:2]+[b'x'], [live[0]]*6,
+                    live[::-1], [struct.pack('<H46x', i) for i in range(5)]):
+        probe.hands(dict(leftHand=missing, rightHand=live))
+        assert states()['leftHand']=='unknown' and states()['rightHand']=='ok'
+    probe.hands(dict(leftHand=live, rightHand=None))
+    assert states()['leftHand']=='ok' and states()['rightHand']=='unknown'
+    probe.hands(dict(leftHand=None, rightHand=None))
+    assert all(r['state']=='ok' and '驱动日志' in r['detail'] for r in probe.rows[-2:])
+    print('PASS: stationary hands, raw feedback, sequence rollover, stale/invalid samples, side isolation and legacy fallback.')
     file(hands_log,scan+stamp+left+stamp+right+stamp+' [LeftBrainCoHand] disconnected')
     probe.hands()
     assert states()['leftHand']=='bad' and states()['rightHand']=='ok'

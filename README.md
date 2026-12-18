@@ -1,6 +1,6 @@
 # WLRobot 机器人连接检查
 
-Windows 桌面工具，通过 SSH 只读检查宇树 G1 和西湖 O1。分别显示头部、左右腕摄像头和左右灵巧手状态，支持识别本机 Axis Studio 动捕接收器 IP。G1 可读取电池和 29 个关节的实时反馈。点击机体示意图可定位部件，也可复制本次检查报告。程序不会打开相机画面或驱动关节。
+Windows 桌面工具，通过 SSH 只读检查宇树 G1 和西湖 O1。分别显示头部、左右腕摄像头和左右灵巧手状态，支持识别本机 Axis Studio 动捕接收器 IP。G1 可读取电池、29 个关节和左右 BrainCo 灵巧手的实时反馈。手指保持静止也能检查通信。点击机体示意图可定位部件，也可复制本次检查报告。程序不会打开相机画面或驱动关节。
 
 [下载最新版 WLRobot.exe](https://github.com/Fish-and-chips/WLRobot-releases/releases/latest/download/WLRobot.exe) · [版本记录](https://github.com/Fish-and-chips/WLRobot-releases/releases) · [使用说明](使用说明.md)
 

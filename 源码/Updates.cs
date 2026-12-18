@@ -184,7 +184,8 @@ partial class PanelApp {
 #endif
     }
     void SetupUpdates(){
-        Get<TextBlock>("AppVersion").Text="v"+Updates.Current;
+        var revision=Assembly.GetExecutingAssembly().GetName().Version.Revision;
+        Get<TextBlock>("AppVersion").Text="v"+Updates.Current+(revision>0?" 本地版":"");
         Get<Button>("CheckUpdate").Click+=(s,e)=>CheckUpdate();
         win.Closing+=(s,e)=>{if(updating)e.Cancel=true;};
     }

@@ -239,7 +239,7 @@ partial class PanelApp {
             pair.Children.Add(box);displayed[hand.key]=box;
         }
         list.Children.Add(pair);
-        var caption=Label("动捕网关  "+(Field("动捕网关")??(result==null?"—":"暂无近期频率"))+"     ·     灵巧手以 65 秒内的独立反馈为准。","#60748F",12);
+        var caption=Label("动捕网关  "+(Field("动捕网关")??(result==null?"—":"暂无近期频率"))+"     ·     只读取灵巧手反馈，不驱动手指。","#60748F",12);
         var foot=new DockPanel();
         if(result!=null && wiringFile!="" && !autoLeft && !autoRight && usb.Length==2 &&
            usb.All(u=>u.key==leftPort || u.key==rightPort) && !layouts.Any(p=>p[0]==leftPort && p[1]==rightPort)){
