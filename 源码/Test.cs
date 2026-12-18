@@ -32,6 +32,17 @@ partial class PanelApp {
     }
     public void TestWindow(){
         Init();
+        if(win.Title!="机器人一键检查")throw new Exception("window title");
+        string copied=null;
+        setClipboardText=value=>copied=value;
+        var url=Get<TextBox>("LanUrl");
+        var copyUrl=Get<Button>("CopyLanUrl");
+        if(!url.IsReadOnly || !copyUrl.IsEnabled || !String.IsNullOrEmpty(Get<TextBox>("Host").Text))
+            throw new Exception("LAN address must be available before query");
+        copyUrl.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if(copied!="https://10.28.2.111:8843/" || copied!=url.Text || (string)copyUrl.Content!="已复制")
+            throw new Exception("LAN URL copy failed");
+        Console.WriteLine("PASS: LAN URL copy before first query, exact HTTPS address and feedback.");
         TestSuitDetection();
         if(!Get<TextBlock>("AppVersion").Text.StartsWith("v"+Updates.Current) || Get<Button>("CheckUpdate")==null)throw new Exception("update button");
         var sample=new byte[]{1,2,3};

@@ -10,3 +10,8 @@ if ($Preview) {
     & "$csc\csc.exe" @opts /target:winexe /win32icon:Robot.ico /out:..\WLRobot.exe App.cs Connection.cs Figure.cs Cameras.cs Updates.cs Network.cs Version.cs
 }
 if($LASTEXITCODE -ne 0){throw "Build failed ($LASTEXITCODE)"}
+if (!$Preview) {
+    # Keep the original update asset and web SSH helper alongside the display-name build.
+    $name = (Get-Item -LiteralPath '..\WLRobot.exe').VersionInfo.FileDescription
+    Copy-Item -LiteralPath '..\WLRobot.exe' -Destination (Join-Path '..' ($name + '.exe')) -ErrorAction Stop
+}

@@ -34,7 +34,7 @@ public static class Connection {
         if(String.IsNullOrEmpty(value)) return 1;
         if(prompt.Contains("authenticity of host") && prompt.Contains("fingerprint")) {
             var res=MessageBox.Show("首次连接，请与机器人管理员核对主机指纹。\n确认一致并记住此主机吗？\n\n"+prompt,
-                "机器人连接检查 · 核对 SSH 主机", MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No);
+                "机器人一键检查 · 核对 SSH 主机", MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No);
             Console.WriteLine(res==MessageBoxResult.Yes ? "yes":"no");
             return 0;
         }
@@ -87,16 +87,44 @@ public static class Connection {
             UseShellExecute=false, CreateNoWindow=true,RedirectStandardInput=true,
             RedirectStandardError=true,RedirectStandardOutput=true,StandardOutputEncoding=Utf8,StandardErrorEncoding=Utf8
         };
-        si.WorkingDirectory=Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-        si.EnvironmentVariables["SSH_ASKPASS"]=@".\"+Path.GetFileName(Assembly.GetExecutingAssembly().Location);
+        string executable=Assembly.GetExecutingAssembly().Location;
 #if LOCAL_TEST
-        si.EnvironmentVariables["SSH_ASKPASS"]=@"..\WLRobot.exe";
+        executable=Path.GetFullPath(Path.Combine(Path.GetDirectoryName(executable),@"..\机器人一键检查.exe"));
 #endif
         si.EnvironmentVariables["SSH_ASKPASS_REQUIRE"]="force";
         si.EnvironmentVariables["DISPLAY"]=":0";
         si.EnvironmentVariables["WLR_ASK"]=password.Length==0?"key":Convert.ToBase64String(
             ProtectedData.Protect(Utf8.GetBytes(password),null,DataProtectionScope.CurrentUser));
         log("SSH  "+target+"   /   "+(password.Length==0?"密钥登录":"密码登录"));
+        si.WorkingDirectory=Path.GetDirectoryName(executable);
+        si.EnvironmentVariables["SSH_ASKPASS"]=@".\"+Path.GetFileName(executable);
+        if(Path.GetFileName(executable).All(c=>c<128))return RunSsh(si,token,log);
+
+        // Windows OpenSSH can misread a Unicode SSH_ASKPASS filename. Only the
+        // program is copied; the password stays in the protected process environment.
+        var work=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                              "WLRobot","ssh-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(work);
+        string helper=Path.Combine(work,"WLRobot.exe");
+        try {
+            File.Copy(executable,helper);
+#if LOCAL_TEST
+            File.Copy("fixture_hosts",Path.Combine(work,"fixture_hosts"));
+#endif
+            si.WorkingDirectory=work;
+            si.EnvironmentVariables["SSH_ASKPASS"]=@".\WLRobot.exe";
+            return RunSsh(si,token,log);
+        } finally {
+            try {
+#if LOCAL_TEST
+                File.Delete(Path.Combine(work,"fixture_hosts"));
+#endif
+                File.Delete(helper);
+                Directory.Delete(work);
+            } catch(IOException){} catch(UnauthorizedAccessException){}
+        }
+    }
+    static Report RunSsh(ProcessStartInfo si,CancellationToken token,Action<string> log) {
         using(var p=Process.Start(si))
         using(token.Register(()=>{try{if(!p.HasExited)p.Kill();}catch{}})) {
             try {

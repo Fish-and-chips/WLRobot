@@ -183,14 +183,19 @@ partial class PanelApp {
         Get<TextBlock>("QueryText").Text="查询";Get<FrameworkElement>("Search").Visibility=Visibility.Visible;
         ShowAddresses();ShowSuit(token.IsCancellationRequested?"已取消":suitState);Log(AddressReport());Render();
     }
-    async void Copy(){
-        string text="WLRobot 连接检查   "+stamp+"   "+source+"\n"+AddressReport()+"\n";
+    Action<string> setClipboardText=Clipboard.SetText;
+    async void CopyText(Button button,string text,string label){
+        try {setClipboardText(text);button.Content="已复制";}
+        catch {button.Content="复制失败";}
+        await Task.Delay(1500);
+        button.Content=label;
+    }
+    void Copy(){
+        string text=win.Title+"   "+stamp+"   "+source+"\n"+AddressReport()+"\n";
         if(result==null) text+=Get<TextBox>("Logs").Text;
         else text+=String.Join("\n",Cameras().Select(i=>i.label+"   "+CameraTitle(i)+"   "+i.detail))+"\n"+
             String.Join("\n",result.rows.Where(i=>!Inventory(i)).Select(i=>i.label+"   "+Title(i.state)+"   "+i.detail))+"\n\n"+String.Join("\n",result.info.Select(i=>i.label+"   "+i.detail));
-        var btn=Get<Button>("Copy");
-        try {Clipboard.SetText(text);btn.Content="已复制";}catch{btn.Content="复制失败";}
-        await Task.Delay(1500);btn.Content="复制报告";
+        CopyText(Get<Button>("Copy"),text,"复制报告");
     }
     void Init(){
         win=(Window)XamlReader.Parse(Connection.Resource("Main.xaml"));
@@ -210,6 +215,8 @@ partial class PanelApp {
         Reset();
         Get<Button>("Query").Click+=(s,e)=>Query();
         Get<Button>("Copy").Click+=(s,e)=>Copy();
+        var copyUrl=Get<Button>("CopyLanUrl");
+        copyUrl.Click+=(s,e)=>CopyText(copyUrl,Get<TextBox>("LanUrl").Text,"复制");
         Get<TextBox>("Host").TextChanged+=(s,e)=>{Get<PasswordBox>("Pass").Clear(); Reset();};
         Get<TextBox>("User").TextChanged+=(s,e)=>{Get<PasswordBox>("Pass").Clear(); Reset();};
         Get<ComboBox>("Model").SelectionChanged+=(s,e)=>Reset();
@@ -264,7 +271,7 @@ partial class PanelApp {
 #if PREVIEW
             Console.WriteLine(ex);
 #else
-            MessageBox.Show(ex.Message,"机器人连接检查");
+            MessageBox.Show(ex.Message,"机器人一键检查");
 #endif
             return 1;
         }

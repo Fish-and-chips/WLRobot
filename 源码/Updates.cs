@@ -122,8 +122,8 @@ internal static class Updates {
     }
     internal static void Install(Release release){
         string target=Assembly.GetExecutingAssembly().Location;
-        if(!String.Equals(Path.GetFileName(target),"WLRobot.exe",StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("请先将程序文件名恢复为 WLRobot.exe，再检查更新。");
+        if(!new[]{"WLRobot.exe","机器人一键检查.exe"}.Contains(Path.GetFileName(target),StringComparer.OrdinalIgnoreCase))
+            throw new InvalidOperationException("请先将程序文件名恢复为机器人一键检查.exe 或 WLRobot.exe，再检查更新。");
         string folder=Path.GetDirectoryName(target);
         string temp=Path.Combine(folder,".wlrobot-"+Guid.NewGuid().ToString("N")+".tmp");
         string backup=target+".v"+Current+"."+DateTime.Now.ToString("yyyyMMddHHmmss")+".bak";

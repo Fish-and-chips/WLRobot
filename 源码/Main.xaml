@@ -1,5 +1,5 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="WLRobot  ·  机器人连接检查" Width="1040" Height="766" MinWidth="900" MinHeight="620" WindowStartupLocation="CenterScreen"
+ Title="机器人一键检查" Width="1040" Height="766" MinWidth="900" MinHeight="620" WindowStartupLocation="CenterScreen"
  FontFamily="Microsoft YaHei UI" FontSize="13" Foreground="#182B44" Background="#F3F6FB" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
  <Window.Resources>
   <SolidColorBrush x:Key="Muted" Color="#617690"/>
@@ -68,7 +68,7 @@
         <Path Stroke="#1B62EC" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M11,14 V16 M19,14 V16"/>
        </Canvas>
       </Border>
-      <TextBlock Text="机器人连接检查" FontWeight="Bold" Margin="12,0,0,0" FontSize="21" VerticalAlignment="Center"/>
+      <TextBlock Text="机器人一键检查" FontWeight="Bold" Margin="12,0,0,0" FontSize="21" VerticalAlignment="Center"/>
      </StackPanel>
     </DockPanel>
     <Grid Margin="0,13,0,0" x:Name="ConnectGrid">
@@ -148,6 +148,14 @@
     </Grid>
    </Border>
   </Grid>
+  <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="23,0">
+   <TextBlock Text="局域网网址" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center"/>
+   <TextBox x:Name="LanUrl" Text="https://10.28.2.111:8843/" IsReadOnly="True" BorderThickness="0" Background="Transparent"
+            Foreground="#344F73" FontFamily="Segoe UI" FontSize="13" Margin="6,0,2,0" Padding="0" VerticalAlignment="Center"
+            AutomationProperties.Name="局域网网址" ToolTip="在同一局域网内访问机器人一键检查网页版"/>
+   <Button x:Name="CopyLanUrl" Content="复制" FontSize="12" FontWeight="SemiBold" Padding="7,5"
+           AutomationProperties.Name="复制局域网网址" ToolTip="复制局域网网址"/>
+  </StackPanel>
   <TextBlock Grid.Row="2" Name="Time" Margin="23,0" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{StaticResource Muted}" FontSize="12" Text="上次查询   —"/>
  </Grid>
 </Window>
