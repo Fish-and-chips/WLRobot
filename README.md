@@ -1,6 +1,6 @@
 # WLRobot 机器人连接检查
 
-Windows 桌面工具，用 SSH 读取机器人主控可见的设备，分开显示头部、左手和右手摄像头。支持在机体示意图上定位部件，复制本次检查报告。不会打开相机画面或驱动关节。
+Windows 桌面工具，通过 SSH 只读检查宇树 G1 和西湖 O1。分别显示头部、左右腕摄像头和左右灵巧手状态，支持识别本机 Axis Studio 动捕接收器 IP。G1 可读取电池和 29 个关节的实时反馈。点击机体示意图可定位部件，也可复制本次检查报告。程序不会打开相机画面或驱动关节。
 
 [下载最新版 WLRobot.exe](https://github.com/Fish-and-chips/WLRobot-releases/releases/latest/download/WLRobot.exe) · [版本记录](https://github.com/Fish-and-chips/WLRobot-releases/releases) · [使用说明](使用说明.md)
 
@@ -9,7 +9,7 @@ Windows 桌面工具，用 SSH 读取机器人主控可见的设备，分开显�
 ## 在其他电脑使用
 
 1. 把 WLRobot.exe 放在当前 Windows 用户可写入的文件夹中，保留原名。需要 .NET Framework 4.8 和 Windows OpenSSH 客户端。
-2. 输入机器人地址、SSH 用户名和密码，点击「查询」。也可留空密码使用默认 SSH 密钥。首次使用请按实际接线选择左右手插口。
+2. 输入机器人地址、SSH 用户名和密码，点击「查询」。也可留空密码使用默认 SSH 密钥。首次使用请按实际接线核对左右腕摄像头插口。
 3. 在能访问 GitHub 时，点右上角「检查更新」。有新版本时会显示更新说明，确认后校验文件、保留旧版并重启。本机连接设置和端口绑定独立于 EXE。
 
 ## 开发与发布

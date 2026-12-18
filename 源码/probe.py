@@ -1,11 +1,15 @@
 """Read-only WLRobot inventory, sent to python3 -B over SSH."""
 import datetime
 import json
+import math
+import struct
 import os
 import re
 import shutil
 import socket
 import subprocess
+import sys
+import ipaddress
 from pathlib import Path
 
 SYS = Path('/sys')
@@ -39,13 +43,39 @@ def field(label, value):
         info.append(dict(label=label, detail=str(value)))
 
 
-def host():
+def robot_model(requested='auto'):
+    config = read(HOME/'install/etc/runtime.conf')
+    task = re.search(r'''(?im)^\s*TASK\s*=\s*["']?(g1|o1)(?:_|[\s"']|$)''',config)
+    detected = task[1].upper() if task else ''
+    selected = requested if requested in ('G1','O1') else detected
+    labels = {'G1':'宇树 G1','O1':'西湖 O1','':'未识别'}
+    field('机器人机型',labels[selected])
+    field('机型来源','手动选择' if requested in ('G1','O1') else '运行配置 TASK' if task else '未读取到机型，请手动选择')
+    if selected and detected and selected!=detected:
+        row('model','机型核对','warn','所选机型与运行配置 '+labels[detected]+' 不同')
+    return selected
+
+
+def network():
+    endpoints = os.environ.get('SSH_CONNECTION','').split()
+    if len(endpoints)==4:
+        field('SSH 客户端 IP',str(ipaddress.ip_address(endpoints[0])))
+        field('SSH 机器人 IP',str(ipaddress.ip_address(endpoints[2])))
+    ips=[]
+    for line in run('ip','-o','-4','addr','show','scope','global').splitlines():
+        m=re.search(r'^\d+:\s+([\w.-]+)\s+inet\s+([\d.]+)/',line)
+        if m and (SYS/'class/net'/m[1]/'device').exists():
+            ips.append(str(ipaddress.IPv4Address(m[2])))
+    field('机器人网卡 IP','、'.join(dict.fromkeys(ips)))
+
+
+def host(profile=''):
     name = socket.gethostname()
     model = read('/proc/device-tree/model')
     row('host', '主控电脑', 'ok', name + '  ·  SSH 已连接')
     field('主机名称', name)
     field('计算平台', model)
-    sn = run('o1', '-getinfo', '-sn')
+    sn = run('o1', '-getinfo', '-sn') if profile=='O1' else ''
     match = re.search(r'(?<![A-Za-z0-9])([A-Z0-9]{9,24})(?![A-Za-z0-9])', sn)
     if match and any(c.isdigit() for c in match[1]) and any(c.isalpha() for c in match[1]):
         field('机器人序列号', match[1])
@@ -116,8 +146,7 @@ def cameras():
         row(*camera)
 
 
-def gateway_lines():
-    path = HOME/'WLR_Node_Gate/log/WLR_Node_Gate.log'
+def log_tail(path):
     try:
         with path.open('rb') as f:
             f.seek(max(0, os.fstat(f.fileno()).st_size - 262144))
@@ -125,6 +154,10 @@ def gateway_lines():
     except OSError:
         return None
     return log.splitlines()
+
+
+def gateway_lines():
+    return log_tail(HOME/'WLR_Node_Gate/log/WLR_Node_Gate.log')
 
 
 def timestamp(line):
@@ -135,6 +168,79 @@ def timestamp(line):
         except ValueError:
             pass
     return None
+
+
+def hands():
+    # Do not open serial ports. A USB bridge alone is not proof of a hand.
+    lines=log_tail(HOME/'dexterous_hand/log/hand.log')
+    now=datetime.datetime.now()
+    ports, events = {}, {}
+    for line in lines or []:
+        if 'scan done:' in line:
+            ports.clear()
+            events.clear()
+            for side,dev in re.findall(r'(left|right)=/dev/(tty(?:ACM|USB)\d+)\b',line,re.I):
+                ports[side.lower()]=dev
+        side_tag=re.search(r'\[(Left|Right)BrainCoHand\]',line,re.I)
+        if not side_tag:
+            continue
+        side=side_tag[1].lower()
+        port=re.search(r'\bport=/dev/(tty(?:ACM|USB)\d+)\b',line)
+        if port:
+            ports[side]=port[1]
+            events.pop(side,None)
+        if re.search(r'\b(disconnected|offline|disconnect|connection lost|device removed|no such device)\b|已断开|掉线',line,re.I):
+            events[side]=('bad',timestamp(line))
+        elif re.search(r'\bstate\s+slave=(?:0x[0-9a-f]+|\d+)\s+cmdq:.*\bdq:.*\btau:.*\bmot:',line,re.I):
+            events[side]=('ok',timestamp(line))
+        elif re.search(r'\[ERROR\s*\]|\btimeout\b',line,re.I):
+            events[side]=('warn',timestamp(line))
+    uptime=read('/proc/uptime').split()
+    window=min(65,float(uptime[0])+1) if uptime else 65
+    for side,key,label in [('left','leftHand','左灵巧手'),('right','rightHand','右灵巧手')]:
+        port=ports.get(side)
+        state,when=events.get(side,('unknown',None))
+        prefix=(port or 'BrainCo')+'  ·  '
+        if when is None or not 0 <= (now-when).total_seconds() <= window:
+            state='unknown'
+            msg='未读取到 BrainCo 驱动日志' if lines is None else (
+                '上报已过期或时间异常' if when else '无近期独立状态上报')
+        elif state=='bad':
+            msg='驱动报告断开  '+when.strftime('%H:%M:%S')
+        elif state=='warn':
+            msg='驱动报错，请复查'
+        elif port and not (DEV/port).exists():
+            state,msg='warn','串口已消失，请复查'
+        else:
+            msg='状态上报  '+when.strftime('%H:%M:%S')
+        row(key,label,state,(prefix if port or when else '')+msg)
+        if when:
+            field(label+'最近记录',prefix+str(when))
+
+
+def mocap():
+    now=datetime.datetime.now()
+    for line in reversed(gateway_lines() or []):
+        m=re.search(r'MocapUE message receive frequency:\s*([\d.]+)\s*Hz',line)
+        if not m:
+            continue
+        when=timestamp(line)
+        if when and 0 <= (now-when).total_seconds() <= 10:
+            rate=float(m[1])
+            row('mocap','动捕数据','ok' if rate>0 else 'warn','网关接收 %.1f Hz  ·  %s' % (rate,when.strftime('%H:%M:%S')))
+            field('动捕网关','%.1f Hz' % rate)
+            return
+        break
+    row('mocap','动捕数据','unknown','近 10 秒无网关接收频率记录')
+
+
+def heartbeat():
+    for line in reversed(gateway_lines() or []):
+        if 'Model heartbeat received. The model is currently in a running state.' in line:
+            when=timestamp(line)
+            if when and 0 <= (datetime.datetime.now()-when).total_seconds() <= 10:
+                row('heartbeat','模型心跳','ok','网关最近收到心跳  ·  '+when.strftime('%H:%M:%S'))
+            break
 
 
 def battery():
@@ -172,28 +278,11 @@ def buses():
     up = [d for d in nets if read(d/'carrier')=='1']
     row('net','有线网络','ok' if up else 'warn' if nets else 'unknown',
         '、'.join(d.name + ('  ·  '+read(d/'speed')+' Mb/s' if read(d/'speed').isdigit() else '') for d in up) or ('网线无载波' if nets else '未发现有线网卡'))
-    can = SYS/'class/net/can0'
-    flags = read(can/'flags')
-    status = run('ip','-details','link','show','can0') if flags else ''
-    state = re.search(r'can state ([A-Z-]+)',status)
-    enabled = bool(flags and int(flags,16) & 1)
-    row('can','CAN 总线','warn' if flags and (not enabled or (state and state[1] in ('BUS-OFF','STOPPED','ERROR-PASSIVE','ERROR-WARNING'))) else 'unknown',
-        ('can0  ·  '+(state[1] if state else '已启用，节点未验证' if enabled else '未启用')) if flags else '主控系统未提供可读取的 can0 接口')
-    spi = sorted(p.name for p in DEV.glob('spidev*'))
-    row('spi','SPI 接口','ok' if 'spidev0.0' in spi else 'unknown', '已发现 spidev0.0' if 'spidev0.0' in spi else '未找到 spidev0.0，详见主机信息' if spi else '主控系统未提供可见的 SPI 设备节点')
-    field('SPI 节点','、'.join(spi))
     serial = sorted(p.name for kind in ('ttyUSB*','ttyACM*') for p in DEV.glob(kind))
     field('USB 串口','、'.join(serial) or '无可见端口')
-    for key,label,pattern in [('hand','灵巧手','brainco|dexterous.hand'),('gimbal','云台','gimbal|云台')]:
-        ports = sorted(set(p.resolve().name for p in (DEV/'serial/by-id').glob('*')
-                           if re.search(pattern,p.name,re.I) and p.resolve().name in serial))
-        if ports:
-            row(key,label,'ok','已识别串口：'+'、'.join(ports))
-        else:
-            row(key,label,'unknown','检测到串口，但设备标识无法对应到'+label if serial else '未发现 USB 串口，需核对选配')
 
 
-def joints():
+def joints(profile=''):
     # Only explicit boolean online/connected flags from current named joints count.
     arm = ['shoulder_pitch','shoulder_roll','shoulder_yaw','elbow','wrist_pitch','wrist_roll','wrist_yaw']
     leg = ['hip_pitch','hip_roll','hip_yaw','knee','ankle_pitch','ankle_roll']
@@ -229,7 +318,7 @@ def joints():
         online = sum(recent.get(n) is True for n in names)
         if offline:
             state, msg = 'bad', '离线：'+'、'.join(offline)
-        elif online == len(names):
+        elif online == len(names) and profile in ('G1','O1'):
             state, msg = 'ok', '%d 个关节均有在线反馈' % online
         else:
             state = 'unknown'
@@ -238,8 +327,234 @@ def joints():
         row(key,label+'关节',state,msg)
 
 
+# Unitree G1, 29-DOF configuration. The remaining six LowState slots are reserved.
+_G1_ARM = ('肩俯仰', '肩侧摆', '肩旋转', '肘', '腕旋转', '腕俯仰', '腕侧摆')
+_G1_LEG = ('髋俯仰', '髋侧摆', '髋旋转', '膝', '踝俯仰', '踝侧摆')
+G1_GROUPS = [('la', '左臂', 15, _G1_ARM), ('ra', '右臂', 22, _G1_ARM),
+             ('waist', '腰部', 12, ('旋转', '侧摆', '俯仰')),
+             ('ll', '左腿', 0, _G1_LEG), ('rl', '右腿', 6, _G1_LEG)]
+
+
+def dds_samples():
+    """Read only the two fixed-size, little-endian G1 state topics. No DDS writers."""
+    import ctypes as c
+    import time
+    from collections import deque
+
+    config = Path.home()/'cyclonedds_ws/cyclonedds.xml'
+    if config.is_file():
+        os.environ.setdefault('CYCLONEDDS_URI', config.as_uri())
+    lib = c.CDLL('/usr/local/lib/libddsc.so.0')
+    U, I, P, S = c.c_uint32, c.c_int32, c.c_void_p, c.c_char_p
+
+    # Cyclone DDS 0.10 dds_topic_descriptor_t, no keys or XTypes metadata.
+    class TypeMeta(c.Structure):
+        _fields_ = [('data', P), ('size', U)]
+
+    class Descriptor(c.Structure):
+        _fields_ = [('size', U), ('align', U), ('flags', U), ('nkeys', U),
+                    ('typename', S), ('keys', P), ('nops', U), ('ops', c.POINTER(U)),
+                    ('meta', S), ('type_info', TypeMeta), ('mapping', TypeMeta), ('restrict', U)]
+
+    class SampleInfo(c.Structure):
+        _fields_ = [('sample_state', I), ('view_state', I), ('instance_state', I),
+                    ('valid', c.c_bool), ('timestamp', c.c_int64), ('handle', c.c_uint64),
+                    ('publication', c.c_uint64), ('counts', U*5)]
+
+    def api(name, *types):
+        func = getattr(lib, 'dds_'+name)
+        func.argtypes, func.restype = types, I
+        return func
+
+    def checked(value):
+        if value < 0:
+            raise RuntimeError('DDS error %d' % value)
+        return value
+
+    topic = api('create_topic', I, P, S, P, P)
+    reader = api('create_reader', I, I, P, P)
+    take = api('take', I, P, P, c.c_size_t, U)
+    publishers = api('get_matched_publications', I, P, c.c_size_t)
+    delete = api('delete', I)
+    participant = checked(api('create_participant', U, P, P)(0, None, None))
+    streams = {}
+    try:
+        for name, kind, size in [('bmsstate', 'BmsState', 164), ('lowstate', 'LowState', 2088)]:
+            # DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_1BY, then DDS_OP_RTS.
+            # Keep the serialized field offsets, not the padded C++ object layout.
+            ops = (U*4)(0x01080100, 0, size, 0)
+            desc = Descriptor(size, 4, 16, 0, ('unitree_hg::msg::dds_::'+kind+'_').encode(),
+                              None, 2, ops, b'')
+            obj = checked(topic(participant, c.byref(desc), ('rt/lf/'+name).encode(), None, None))
+            handle = checked(reader(participant, obj, None, None))
+            buf = c.create_string_buffer(size)
+            streams[name] = (handle, desc, buf, P(c.addressof(buf)), deque(maxlen=6))
+        info = SampleInfo()
+        deadline = time.monotonic()+2.0
+        while time.monotonic() < deadline:
+            for handle, desc, buf, ptr, samples in streams.values():
+                if checked(take(handle, c.byref(ptr), c.byref(info), 1, 1)) and info.valid:
+                    samples.append((time.monotonic(), info.publication, buf.raw))
+            time.sleep(.02)
+        result = {}
+        for name, (handle, desc, buf, ptr, samples) in streams.items():
+            count = checked(publishers(handle, None, 0))
+            if count > 1 or len({pub for _, pub, _ in samples}) > 1:
+                result[name] = '存在多个发布源，无法确定机器人'
+            elif not count or len(samples) < 2 or time.monotonic()-samples[-1][0] > .6:
+                result[name] = '未收到连续的实时数据'
+            else:
+                result[name] = [data for _, _, data in samples]
+        return result
+    finally:
+        delete(participant)
+
+
+def dds_worker(pipe):
+    # Keep native DDS loading, cleanup and any version mismatch out of the SSH probe.
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        pipe.send(dds_samples())
+    except OSError:
+        pipe.send('无法加载 Cyclone DDS 运行库')
+    except Exception as exc:
+        pipe.send('DDS 读取失败 · '+type(exc).__name__)
+    finally:
+        pipe.close()
+
+
+def g1_snapshot():
+    import multiprocessing
+    if sys.byteorder != 'little' or not Path('/usr/local/lib/libddsc.so.0').is_file():
+        return '未找到兼容的 Cyclone DDS 运行库'
+    context = multiprocessing.get_context('fork')
+    rx, tx = context.Pipe(duplex=False)
+    proc = context.Process(target=dds_worker, args=(tx,))
+    try:
+        proc.start()
+        tx.close()
+        return rx.recv() if rx.poll(5) else 'DDS 读取超时'
+    except (EOFError, OSError):
+        return 'DDS 读取进程不可用'
+    finally:
+        rx.close()
+        tx.close()
+        if proc.pid is not None:
+            proc.join(.2)
+            if proc.is_alive():
+                proc.kill()
+                proc.join()
+
+
+def g1_crc(data):
+    # Unitree CRC-32, MSB first for each little-endian 32-bit word, no final XOR.
+    crc = 0xffffffff
+    for (word,) in struct.iter_unpack('<I', data):
+        crc ^= word
+        for _ in range(32):
+            crc = ((crc << 1) & 0xffffffff) ^ (0x04c11db7 if crc & 0x80000000 else 0)
+    return crc
+
+
+def g1_frame(data):
+    if len(data) != 2088:
+        return None
+    # CDR packs the first motor mode right after IMU temperature. CRC covers
+    # the aligned C++ representation (two bytes before mode, three after).
+    frame = data[:70]+b'\0\0'+data[70:71]+b'\0\0\0'+data[72:]
+    if g1_crc(frame[:-4]) != struct.unpack_from('<I', frame, 2088)[0]:
+        return None
+    return frame
+
+
+def g1_battery(samples):
+    if isinstance(samples, str):
+        row('battery', '电池 BMS', 'unknown', 'G1 电池 · '+samples)
+        return
+    data = samples[-1]
+    if len(data) != 164 or data[100] > 100:
+        row('battery', '电池 BMS', 'unknown', 'G1 电池数据格式不符')
+        return
+    voltage, current = struct.unpack_from('<I', data, 84)[0], struct.unpack_from('<i', data, 96)[0]
+    cells = [v for v in struct.unpack_from('<40H', data, 4) if v]
+    if not cells or not 0 < voltage < 100000 or abs(sum(cells)-voltage) > voltage*.1:
+        row('battery', '电池 BMS', 'unknown', 'G1 电池电压与电芯数据无法核对')
+        return
+    row('battery', '电池 BMS', 'ok', '%d%%  ·  %.2f V  ·  %.2f A' % (data[100], voltage/1000, current/1000))
+    temps = [t for t in struct.unpack_from('<12h', data, 102) if t]
+    details = ['循环 %d 次' % struct.unpack_from('<H', data, 126)[0], '%d 节有电压反馈' % len(cells)]
+    if 0 < data[101] <= 100:
+        details.insert(0, '健康度 %d%%' % data[101])
+    if temps:
+        details.append('%d～%d °C' % (min(temps), max(temps)))
+    field('G1 电池详情', '  ·  '.join(details))
+
+
+def g1_joints(samples):
+    reason = samples if isinstance(samples, str) else ''
+    if not reason:
+        frames = [g1_frame(s) for s in samples]
+        if None in frames:
+            reason = '状态帧长度或 CRC 校验不通过'
+        elif len({struct.unpack_from('<I', f, 12)[0] for f in frames}) < 2:
+            reason = '状态帧计数未更新'
+        else:
+            field('G1 关节数据', '最近 %d 帧通过 CRC 校验  ·  29 关节配置' % len(frames))
+    for key, label, offset, names in G1_GROUPS:
+        if reason:
+            row(key, label+'关节', 'unknown', 'G1 关节 · '+reason)
+            continue
+        missing, errors, temps = [], [], []
+        for index, name in enumerate(names, offset):
+            records = [struct.unpack_from('<B3x4f2hf3I', frame, 72+index*56) for frame in frames]
+            codes = sorted({m[-1] for m in records if m[-1]})
+            if codes:
+                errors.append(name+' '+','.join('0x%X' % code for code in codes))
+            # Mode, supply voltage, finite position/velocity/acceleration/torque.
+            # A stationary joint need not change position between samples.
+            if not all(m[0] and 0 < m[7] < 100 and all(math.isfinite(v) for v in m[1:5]) for m in records):
+                missing.append(name)
+            else:
+                temps.extend(records[-1][5:7])
+        detail = ['%d/%d 有反馈' % (len(names)-len(missing), len(names))]
+        if temps:
+            detail.append('%d～%d °C' % (min(temps), max(temps)))
+        if missing:
+            detail.append('反馈不足：'+'、'.join(missing))
+        if errors:
+            detail.append('状态码：'+'、'.join(errors))
+        elif not missing:
+            detail.append('故障码 0')
+        state = 'ok'
+        if errors:
+            state = 'bad'
+        elif missing:
+            state = 'warn' if temps else 'unknown'
+        row(key, label+'关节', state, '  ·  '.join(detail))
+
+
+def power_and_joint_checks(profile):
+    if profile != 'G1':
+        return battery, lambda: joints(profile)
+    try:
+        snapshot = g1_snapshot()
+    except Exception as exc:
+        snapshot = 'DDS 不可用 · '+type(exc).__name__
+    if isinstance(snapshot, str):
+        snapshot = dict(bmsstate=snapshot, lowstate=snapshot)
+    for topic in ('bmsstate', 'lowstate'):
+        data = snapshot[topic]
+        field('G1 '+('电池' if topic=='bmsstate' else '关节')+'来源',
+              '/lf/'+topic+'  ·  '+(data if isinstance(data, str) else '已收到实时数据'))
+    return lambda: g1_battery(snapshot['bmsstate']), lambda: g1_joints(snapshot['lowstate'])
+
+
 def main():
-    for check, name in [(host,'主控'),(cameras,'相机'),(battery,'电池'),(buses,'接口'),(joints,'关节')]:
+    profile=robot_model(sys.argv[1] if len(sys.argv)>1 else 'auto')
+    check_battery, check_joints = power_and_joint_checks(profile)
+    for check, name in [(lambda:host(profile),'主控'),(network,'网络地址'),(cameras,'相机'),(hands,'灵巧手'),
+                        (mocap,'动捕数据'),(heartbeat,'模型心跳'),(check_battery,'电池'),(buses,'接口'),(check_joints,'关节')]:
         try:
             check()
         except Exception as exc:

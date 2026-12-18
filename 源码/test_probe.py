@@ -1,5 +1,6 @@
 import datetime
 import json
+import struct
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -14,6 +15,57 @@ def states():
 def file(path, value):
     path.parent.mkdir(exist_ok=True, parents=True)
     path.write_text(value, encoding='utf8')
+
+
+def lowstate(tick, fault=None, absent=None):
+    frame = bytearray(2092)
+    struct.pack_into('<I', frame, 12, tick)
+    for i in range(29):
+        if i != absent:
+            struct.pack_into('<B3x4f2hf3I', frame, 72+i*56, 1, .25, 0, 0, 1.5,
+                             30, 31+i, 49., 0, 0, 0x80 if i == fault else 0)
+    struct.pack_into('<I', frame, 2088, probe.g1_crc(frame[:-4]))
+    return bytes(frame[:70]+frame[72:73]+frame[75:])
+
+
+def test_g1():
+    bms = bytearray(164)
+    struct.pack_into('<13H', bms, 4, *([3800]*13))
+    struct.pack_into('<I8xiBB2h', bms, 84, 49400, -2700, 58, 92, 30, 34)
+    struct.pack_into('<H', bms, 126, 13)
+    first, second = lowstate(100), lowstate(150)
+    with patch.object(probe, 'g1_snapshot', return_value=dict(bmsstate=[bms, bms], lowstate=[first, second])) as sample:
+        assert probe.power_and_joint_checks('O1')[0] is probe.battery
+        sample.assert_not_called()
+        for check in probe.power_and_joint_checks('G1'):
+            check()
+        sample.assert_called_once()
+    assert len(probe.rows)==6 and all(i['state']=='ok' for i in probe.rows)
+    assert '58%' in probe.rows[0]['detail'] and '-2.70 A' in probe.rows[0]['detail']
+    assert any('92%' in i['detail'] and '13 次' in i['detail'] for i in probe.info)
+    assert '7/7' in probe.rows[1]['detail'] and '3/3' in probe.rows[3]['detail']
+    probe.g1_joints([first, lowstate(200, fault=3, absent=22)])
+    assert states()['ll']=='bad' and states()['ra']=='warn' and states()['rl']=='ok'
+    assert '膝 0x80' in probe.rows[-2]['detail'] and '6/7' in probe.rows[-4]['detail']
+    for invalid in [first, second[:-1], second[:80]+b'X'+second[81:]]:
+        probe.g1_joints([first, invalid])
+        assert all(i['state']=='unknown' for i in probe.rows[-5:])
+    probe.g1_battery([bytes(164)])
+    assert states()['battery']=='unknown'
+    with patch.object(probe, 'g1_snapshot', return_value=dict(bmsstate=[bms,bms], lowstate='未收到连续的实时数据')):
+        for check in probe.power_and_joint_checks('G1'):
+            check()
+    assert states()['battery']=='ok' and states()['waist']=='unknown'
+    with patch.object(probe, 'g1_snapshot', side_effect=OSError()):
+        for check in probe.power_and_joint_checks('G1'):
+            check()
+    assert all(i['state']=='unknown' for i in probe.rows[-6:])
+    probe.rows.clear()
+    probe.info.clear()
+    print('PASS: G1 BMS, 29 motors, partial feedback, fault, CRC, stale tick, missing DDS and O1 isolation.')
+
+
+test_g1()
 
 
 with tempfile.TemporaryDirectory() as work:
@@ -37,8 +89,10 @@ with tempfile.TemporaryDirectory() as work:
     motors.extend([{'name':'right_knee','connected':False},{'name':'left_elbow','connected':True}])
     msg = ' '+json.dumps({'joints':motors})
     file(log,stamp+msg)
-    probe.joints()
+    probe.joints('O1')
     assert states()['ll']=='ok' and states()['rl']=='bad' and states()['la']=='unknown'
+    probe.joints('G1')
+    assert states()['ll']=='ok' and states()['rl']=='bad'
     file(log,old+msg)
     probe.joints()
     assert states()['ll']==states()['rl']=='unknown'
@@ -86,9 +140,49 @@ with tempfile.TemporaryDirectory() as work:
     probe.cameras()
     assert states()['depth']=='bad'
     print('PASS: D435, identical hand cameras on different ports, missing video node and missing head.')
-    file(probe.SYS/'class/net/can0/flags','0x80')
+    net = probe.SYS/'class/net/eth0'
+    file(net/'device/present','')
+    file(net/'type','1')
+    file(net/'carrier','1')
+    file(net/'speed','1000')
     file(probe.DEV/'ttyUSB0','')
-    with patch.object(probe,'run',return_value=''):
-        probe.buses()
-    assert states()['can']=='warn' and states()['hand']==states()['gimbal']=='unknown'
-    print('PASS: battery, late records, partial and offline joints, USB mapping, serial and CAN.')
+    start = len(probe.rows)
+    probe.buses()
+    assert [item['key'] for item in probe.rows[start:]] == ['net']
+    assert states()['net']=='ok' and '1000 Mb/s' in probe.rows[-1]['detail']
+    assert probe.info[-1]['label']=='USB 串口' and 'ttyUSB0' in probe.info[-1]['detail']
+    profile=probe.HOME/'install/etc/runtime.conf'
+    file(profile,'TASK=g1_stable_mocap\n')
+    assert probe.robot_model()=='G1'
+    assert probe.robot_model('O1')=='O1' and states()['model']=='warn'
+    file(profile,'TASK=o1_eman')
+    assert probe.robot_model()=='O1'
+    with patch.dict(probe.os.environ,{'SSH_CONNECTION':'192.0.2.1 39412 192.0.2.2 22'}),patch.object(probe,'run',return_value='2: eth0 inet 192.0.2.2/24\n2: eth0 inet 198.51.100.2/24\n3: docker0 inet 172.17.0.1/16'):
+        probe.network()
+    assert probe.info[-1]['detail']=='192.0.2.2、198.51.100.2'
+    file(log,stamp+' MocapUE message receive frequency: 49.990 Hz')
+    probe.mocap()
+    assert states()['mocap']=='ok'
+    file(log,old+' MocapUE message receive frequency: 50.0 Hz')
+    probe.mocap()
+    assert states()['mocap']=='unknown'
+    hands_log=probe.HOME/'dexterous_hand/log/hand.log'
+    probe.hands()
+    assert states()['leftHand']==states()['rightHand']=='unknown'
+    scan='scan done: left=/dev/ttyACM3 right=/dev/ttyACM0 ec=0\n'
+    for p in ('ttyACM3','ttyACM0'):
+        file(probe.DEV/p,'')
+    left=' [LeftBrainCoHand] state slave=0x7E cmdq: 3 dq: 0 tau: 1 mot: 0\n'
+    right=' [RightBrainCoHand] state slave=0x7F cmdq: 3 dq: 0 tau: 1 mot: 0\n'
+    file(hands_log,scan+stamp+left+stamp+right)
+    probe.hands()
+    assert states()['leftHand']==states()['rightHand']=='ok'
+    file(hands_log,scan+stamp+left+stamp+right+stamp+' [LeftBrainCoHand] disconnected')
+    probe.hands()
+    assert states()['leftHand']=='bad' and states()['rightHand']=='ok'
+    file(hands_log,scan+old+left+stamp+right)
+    (probe.DEV/'ttyACM0').unlink()
+    probe.hands()
+    assert states()['leftHand']=='unknown' and states()['rightHand']=='warn'
+    print('PASS: G1/O1, dual IP, mocap, two hands, one offline, stale state and missing port.')
+    print('PASS: battery, late records, partial and offline joints, USB mapping, serial and Ethernet.')

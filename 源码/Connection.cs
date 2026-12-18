@@ -68,7 +68,8 @@ public static class Connection {
             throw new Exception("返回的设备状态格式不完整。");
         return report;
     }
-    public static Report Query(string target,string user,string password,CancellationToken token,Action<string> log) {
+    public static Report Query(string target,string user,string password,CancellationToken token,Action<string> log,string model="auto") {
+        if(model!="auto" && model!="G1" && model!="O1")throw new ArgumentException("请选择 G1、O1 或自动识别。");
         var match=Regex.Match(target,@"^([a-zA-Z0-9][a-zA-Z0-9._-]{0,252})(?::([0-9]{1,5}))?$");
         int port=match.Groups[2].Success?int.Parse(match.Groups[2].Value):22;
         if(!match.Success || port>65535 || port<1) throw new Exception("请输入 IP 或主机名，可附加端口号。");
@@ -78,7 +79,7 @@ public static class Connection {
         string opts="-T -F NUL -o ConnectTimeout=6 -o ConnectionAttempts=1 -o NumberOfPasswordPrompts=1 "+
             "-o StrictHostKeyChecking=ask -o UpdateHostKeys=no -o ClearAllForwardings=yes "+
             (password.Length==0?"-o PreferredAuthentications=publickey ":"-o PreferredAuthentications=password ")+
-            "-p "+port+" -l "+user+" "+match.Groups[1].Value+" \"python3 -B -\"";
+            "-p "+port+" -l "+user+" "+match.Groups[1].Value+" \"python3 -B -"+(model=="auto"?"":" "+model)+"\"";
 #if LOCAL_TEST
         opts="-o UserKnownHostsFile=fixture_hosts "+opts;
 #endif

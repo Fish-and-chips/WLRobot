@@ -27,7 +27,10 @@ def serve():
         rows=[dict(key=k,label=label,state='ok',detail=value) for k,label,value in [
              ('host','test','TestOK'),('depth','头部摄像头','video0、video2、video4'),
              ('usbscan','USB','2'),('usb:1-3.4','USB Camera','video6'),('usb:1-3.3','USB Camera','video8')]]
-        c.sendall(('WLR_RESULT='+json.dumps(dict(rows=rows,info=[]))+'\n').encode())
+        rows.extend([dict(key='leftHand',label='左灵巧手',state='bad',detail='驱动报告断开'),
+                     dict(key='rightHand',label='右灵巧手',state='ok',detail='ttyACM0')])
+        info=[dict(label='机器人机型',detail='宇树 G1'),dict(label='机器人网卡 IP',detail='192.0.2.2、198.51.100.2')]
+        c.sendall(('WLR_RESULT='+json.dumps(dict(rows=rows,info=info))+'\n').encode())
         c.send_exit_status(0)
         c.close()
     t.close()

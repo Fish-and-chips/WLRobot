@@ -63,14 +63,16 @@ partial class PanelApp {
         Mark(body,"ra","右臂",110,120,false,103);
         Mark(body,"la","左臂",222,120,true,123);
         Mark(body,"battery","电池",166,143,false,156);
-        Mark(body,"waist","腰部",166,184,true,179);
-        Mark(body,"rightCam","右手相机",90,215,false,214);
-        Mark(body,"leftCam","左手相机",242,215,true,214);
+        Mark(body,"waist","腰部",166,178,true,155);
+        Mark(body,"rightCam","右腕相机",93,201,false,189);
+        Mark(body,"leftCam","左腕相机",239,201,true,189);
+        Mark(body,"rightHand","右灵巧手",90,223,false,226);
+        Mark(body,"leftHand","左灵巧手",242,223,true,226);
         Mark(body,"rl","右腿",135,266,false,282);
         Mark(body,"ll","左腿",197,266,true,282);
     }
     void Mark(Canvas body,string key,string label,int x,int y,bool right,int top) {
-        bool camera=IsCamera(key);
+        bool camera=IsCamera(key)||IsHand(key);
         int end=right?265:67;
         body.Children.Add(new Polyline{Points=new PointCollection{new Point(x,y), new Point(right?245:87,y),new Point(end,top+13)},Stroke=B("#8DA7CB"),StrokeThickness=1.2});
         var dot=new Ellipse{Width=12,Height=12,Stroke=Brushes.White,StrokeThickness=2};

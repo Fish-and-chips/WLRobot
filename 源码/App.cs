@@ -17,7 +17,7 @@ partial class PanelApp {
     Report result;
     string error="", chosen="", stamp="", source="";
     int tab;
-    string[] names={"摄像头","其他部件","主机信息","日志"};
+    string[] names={"相机与灵巧手","其他部件","主机信息","日志"};
     Dictionary<string,Border> displayed=new Dictionary<string,Border>();
     static Color C(string hex){return (Color)ColorConverter.ConvertFromString(hex);}
     static SolidColorBrush B(string hex){return new SolidColorBrush(C(hex));}
@@ -43,7 +43,7 @@ partial class PanelApp {
     }
     static Item[] Idle(){
         return new[]{new Item("host","主控电脑"),new Item("battery","电池 BMS"),
-            new Item("net","有线网络"),new Item("can","CAN 总线"),new Item("spi","SPI 接口"),new Item("hand","灵巧手"),new Item("gimbal","云台"),
+            new Item("net","有线网络"),new Item("mocap","动捕数据"),
             new Item("la","左臂关节"),new Item("ra","右臂关节"),new Item("waist","腰部关节"),new Item("ll","左腿关节"),new Item("rl","右腿关节")};
     }
     void State(string s,string title){
@@ -57,7 +57,7 @@ partial class PanelApp {
         logs.AppendText(DateTime.Now.ToString("HH:mm:ss")+"  "+text+"\n\n");logs.ScrollToEnd();
     }
     void SelectPart(string key) {
-        chosen=key;tab=IsCamera(key)?0:1;Render();
+        chosen=key;tab=IsCamera(key)||IsHand(key)?0:1;Render();
         Border row;
         if(displayed.TryGetValue(key,out row)){
             Get<ScrollViewer>("Viewer").UpdateLayout();
@@ -65,10 +65,10 @@ partial class PanelApp {
         }
     }
     void Render() {
-        var rows=result==null?Idle():result.rows.Where(i=>!Inventory(i)).ToArray();
+        var rows=result==null?Idle():result.rows.Where(i=>!Inventory(i) && !IsHand(i.key)).ToArray();
         var cams=Cameras();
         foreach(var pair in markers){
-            var group=cams.Concat(rows).Where(i=>i.key==pair.Key);
+            var group=cams.Concat(Hands()).Concat(rows).Where(i=>i.key==pair.Key);
             var state=group.Select(i=>i.state).OrderBy(s=>Array.IndexOf(new[]{"bad","warn","unknown","ok","idle"},s)).FirstOrDefault();
             pair.Value.Fill=B(Hue(state));
             pair.Value.ToolTip=String.Join("\n",group.Select(i=>i.label+"  ·  "+Title(i.state)));
@@ -136,7 +136,7 @@ partial class PanelApp {
         Get<Button>("Copy").IsEnabled=false;
         Get<TextBlock>("Time").Text="上次查询   —";
         Get<TextBox>("Logs").Text="等待查询…\n";
-        State("idle","尚未查询");Render();
+        State("idle","尚未查询");ShowAddresses();Render();
     }
     async void Query(){
         if(cts!=null){cts.Cancel();return;}
@@ -145,15 +145,20 @@ partial class PanelApp {
         cts=new CancellationTokenSource();
         var token=cts.Token;
         var host=Get<TextBox>("Host");var user=Get<TextBox>("User");var pass=Get<PasswordBox>("Pass");
+        var suit=Get<TextBox>("SuitIP");var model=Get<ComboBox>("Model");
+        string modelCode=new[]{"auto","G1","O1"}[model.SelectedIndex];
         string address=host.Text.Trim(),account=user.Text.Trim(),secret=pass.Password;
         source=account+"@"+address;
         tab=0;error="";chosen="";result=null;leftPort=rightPort="";
-        host.IsEnabled=user.IsEnabled=pass.IsEnabled=Get<Button>("Copy").IsEnabled=false;
+        host.IsEnabled=user.IsEnabled=pass.IsEnabled=model.IsEnabled=suit.IsEnabled=Get<Button>("Copy").IsEnabled=false;
         Get<TextBlock>("QueryText").Text="取消";Get<FrameworkElement>("Search").Visibility=Visibility.Collapsed;
         Get<TextBlock>("Time").Text="正在查询…";Get<TextBox>("Logs").Clear();
-        State("busy","查询中");Render();
+        string suitIP=ResolveSuit();
+        State("busy","查询中");ShowAddresses();Render();
+        ShowSuit("检查中");
+        var checkSuit=TestSuit(suitIP);
         try {
-            result=await Task.Run(()=>Connection.Query(address,account,secret,token,s=>win.Dispatcher.BeginInvoke(new Action(()=>Log(s)))));
+            result=await Task.Run(()=>Connection.Query(address,account,secret,token,s=>win.Dispatcher.BeginInvoke(new Action(()=>Log(s))),modelCode));
             token.ThrowIfCancellationRequested();
             LoadPorts(address);
             SaveProfile(address,account);
@@ -165,22 +170,21 @@ partial class PanelApp {
             State(token.IsCancellationRequested?"idle":"bad",token.IsCancellationRequested?"已取消":"硬件查询失败");
             Log(error);
         }
-        finally {
-            secret=null;
-            if(token.IsCancellationRequested){
-                result=null;error="已取消本次查询。";State("idle","已取消");
-            }
-            tab=0;
-            stamp=DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-            cts.Dispose();cts=null;Get<Button>("CheckUpdate").IsEnabled=true;
-            host.IsEnabled=user.IsEnabled=pass.IsEnabled=Get<Button>("Copy").IsEnabled=true;
-            Get<TextBlock>("Time").Text="上次查询   "+stamp;
-            Get<TextBlock>("QueryText").Text="查询";Get<FrameworkElement>("Search").Visibility=Visibility.Visible;
-            Render();
+        secret=null;
+        var suitState=await checkSuit;
+        if(token.IsCancellationRequested){
+            result=null;error="已取消本次查询。";State("idle","已取消");
         }
+        tab=0;
+        stamp=DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+        cts.Dispose();cts=null;Get<Button>("CheckUpdate").IsEnabled=true;
+        host.IsEnabled=user.IsEnabled=pass.IsEnabled=model.IsEnabled=suit.IsEnabled=Get<Button>("Copy").IsEnabled=true;
+        Get<TextBlock>("Time").Text="上次查询   "+stamp;
+        Get<TextBlock>("QueryText").Text="查询";Get<FrameworkElement>("Search").Visibility=Visibility.Visible;
+        ShowAddresses();ShowSuit(token.IsCancellationRequested?"已取消":suitState);Log(AddressReport());Render();
     }
     async void Copy(){
-        string text="WLRobot 连接检查   "+stamp+"   "+source+"\n";
+        string text="WLRobot 连接检查   "+stamp+"   "+source+"\n"+AddressReport()+"\n";
         if(result==null) text+=Get<TextBox>("Logs").Text;
         else text+=String.Join("\n",Cameras().Select(i=>i.label+"   "+CameraTitle(i)+"   "+i.detail))+"\n"+
             String.Join("\n",result.rows.Where(i=>!Inventory(i)).Select(i=>i.label+"   "+Title(i.state)+"   "+i.detail))+"\n\n"+String.Join("\n",result.info.Select(i=>i.label+"   "+i.detail));
@@ -201,13 +205,15 @@ partial class PanelApp {
             Get<StackPanel>("Legend").Children.Add(t);
         }
         SetupUpdates();
-        LoadProfile();
+        LoadProfile();LoadStation();
         DrawRobot();
         Reset();
         Get<Button>("Query").Click+=(s,e)=>Query();
         Get<Button>("Copy").Click+=(s,e)=>Copy();
         Get<TextBox>("Host").TextChanged+=(s,e)=>{Get<PasswordBox>("Pass").Clear(); Reset();};
         Get<TextBox>("User").TextChanged+=(s,e)=>{Get<PasswordBox>("Pass").Clear(); Reset();};
+        Get<ComboBox>("Model").SelectionChanged+=(s,e)=>Reset();
+        Get<TextBox>("SuitIP").TextChanged+=(s,e)=>SuitEdited();
         Get<PasswordBox>("Pass").PasswordChanged+=(s,e)=>{if(result!=null||error!="") Reset();};
         win.Closing+=(s,e)=>{if(cts!=null)cts.Cancel();};
     }
@@ -218,10 +224,10 @@ partial class PanelApp {
         win.Content=null;
         root.Resources=win.Resources;
         TextElementHost(root);
-        root.Measure(new Size(984,675));
-        root.Arrange(new Rect(0,0,984,675));
+        root.Measure(new Size(1024,727));
+        root.Arrange(new Rect(0,0,1024,727));
         root.UpdateLayout();
-        var bmp=new RenderTargetBitmap(984,675,96,96,PixelFormats.Pbgra32);
+        var bmp=new RenderTargetBitmap(1024,727,96,96,PixelFormats.Pbgra32);
         bmp.Render(root);
         var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));
         using(var output=File.Create("preview.png")) enc.Save(output);
